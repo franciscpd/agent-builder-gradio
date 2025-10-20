@@ -1,0 +1,125 @@
+version: '3.8'
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: agentbuilder-postgres
+    environment:
+      POSTGRES_DB: agentbuilder
+      POSTGRES_USER: user
+      POSTGRES_PASSWORD: pass
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U user -d agentbuilder"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - agentbuilder-network
+
+  redis:
+    image: redis:7-alpine
+    container_name: agentbuilder-redis
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - agentbuilder-network
+
+  app:
+    build: .
+    container_name: agentbuilder-app
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      # Database
+      DATABASE_URL: postgresql://user:pass@postgres:5432/agentbuilder
+      DATABASE_HOST: postgres
+      DATABASE_PORT: 5432
+      DATABASE_USER: user
+      
+      # Redis
+      REDIS_URL: redis://redis:6379/0
+      
+      # LLM API Keys (set these in .env file)
+      OPENAI_API_KEY: ${OPENAI_API_KEY}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
+      GOOGLE_API_KEY: ${GOOGLE_API_KEY}
+      
+      # Application settings
+      ENV: production
+      DEBUG: "false"
+      APP_MODE: gradio  # Mode: gradio, api, or both
+      
+      # Startup options
+      SKIP_MIGRATIONS: "false"
+      SEED_TEMPLATES: "true"
+      
+      # Security
+      SECRET_KEY: ${SECRET_KEY:-changeme-insecure-key}
+    ports:
+      - "7860:7860"  # Gradio UI
+    volumes:
+      - ./app:/app/app
+      - ./alembic:/app/alembic
+    networks:
+      - agentbuilder-network
+
+  api:
+    build: .
+    container_name: agentbuilder-api
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      # Database
+      DATABASE_URL: postgresql://user:pass@postgres:5432/agentbuilder
+      DATABASE_HOST: postgres
+      DATABASE_PORT: 5432
+      DATABASE_USER: user
+      
+      # Redis
+      REDIS_URL: redis://redis:6379/0
+      
+      # LLM API Keys
+      OPENAI_API_KEY: ${OPENAI_API_KEY}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
+      GOOGLE_API_KEY: ${GOOGLE_API_KEY}
+      
+      # Application settings
+      ENV: production
+      DEBUG: "false"
+      APP_MODE: api  # API mode
+      
+      # Startup options
+      SKIP_MIGRATIONS: "true"  # App service already ran migrations
+      SEED_TEMPLATES: "false"
+      
+      # Security
+      SECRET_KEY: ${SECRET_KEY:-changeme-insecure-key}
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./app:/app/app
+    networks:
+      - agentbuilder-network
+
+volumes:
+  pgdata:
+
+networks:
+  agentbuilder-network:
+    driver: bridge
+
