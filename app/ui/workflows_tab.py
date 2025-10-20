@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.core.database import SessionLocal
 from app.models.workflow import Workflow
+from app.models.agent import Agent
 from app.services.workflow.engine import WorkflowEngine
 
 
@@ -48,7 +49,7 @@ class WorkflowCanvas:
     def _get_default_params(self, node_type: str) -> Dict[str, Any]:
         """Get default parameters for node type."""
         defaults = {
-            "agent": {"agent_id": None, "prompt": ""},
+            "agent": {"agent_id": None},
             "condition": {"condition": "", "operator": "equals"},
             "loop": {"max_iterations": 10, "condition": ""},
             "rag": {"query": "", "top_k": 5},
@@ -254,14 +255,35 @@ def create_workflows_tab():
                     with gr.Group(visible=False) as agent_props:
                         agent_id_select = gr.Dropdown(
                             label="Select Agent",
-                            choices=["Agent 1", "Agent 2", "Agent 3"],
-                            value=None
+                            choices=[],
+                            value=None,
+                            interactive=True
                         )
-                        agent_prompt = gr.Textbox(
-                            label="Prompt Template",
-                            placeholder="Enter prompt for this node",
-                            lines=3
+                        agent_info_display = gr.Markdown(
+                            "*Select an agent to see its configuration*",
+                            visible=True
                         )
+                        
+                        # Display agent details (read-only)
+                        with gr.Column(visible=False) as agent_details:
+                            agent_provider_display = gr.Textbox(
+                                label="LLM Provider",
+                                interactive=False
+                            )
+                            agent_model_display = gr.Textbox(
+                                label="LLM Model",
+                                interactive=False
+                            )
+                            agent_system_prompt_display = gr.Textbox(
+                                label="System Prompt",
+                                lines=4,
+                                interactive=False
+                            )
+                            agent_description_display = gr.Textbox(
+                                label="Description",
+                                lines=2,
+                                interactive=False
+                            )
                     
                     # Condition-specific properties
                     with gr.Group(visible=False) as condition_props:
@@ -356,6 +378,56 @@ def create_workflows_tab():
                 visible=False
             )
 
+    # Helper function to load agents from database
+    def load_agents_from_db():
+        """Load all active agents from database."""
+        try:
+            with SessionLocal() as db:
+                agents = db.query(Agent).filter(Agent.is_active == "true").all()
+                if not agents:
+                    return []
+                return [(f"{agent.name} ({agent.llm_provider}/{agent.llm_model})", str(agent.id)) for agent in agents]
+        except Exception as e:
+            print(f"Error loading agents: {e}")
+            return []
+    
+    def get_agent_details(agent_choice: str):
+        """Get agent details when selected."""
+        if not agent_choice:
+            return (
+                gr.update(visible=True, value="*Select an agent to see its configuration*"),
+                gr.update(visible=False),
+                "", "", "", ""
+            )
+        
+        try:
+            # Extract agent ID from choice
+            agent_id = agent_choice
+            
+            with SessionLocal() as db:
+                agent = db.query(Agent).filter(Agent.id == agent_id).first()
+                if not agent:
+                    return (
+                        gr.update(visible=True, value="*Agent not found*"),
+                        gr.update(visible=False),
+                        "", "", "", ""
+                    )
+                
+                return (
+                    gr.update(visible=False),
+                    gr.update(visible=True),
+                    agent.llm_provider or "",
+                    agent.llm_model or "",
+                    agent.system_prompt or "",
+                    agent.description or ""
+                )
+        except Exception as e:
+            return (
+                gr.update(visible=True, value=f"*Error loading agent: {str(e)}*"),
+                gr.update(visible=False),
+                "", "", "", ""
+            )
+    
     # Node selection and properties handlers
     def select_node_for_editing(choice: str, current_state: Dict[str, Any]):
         """Select a node to show its properties."""
@@ -395,11 +467,16 @@ def create_workflows_tab():
             "selected_node": node_id
         }
         
+        # Load agents for dropdown if agent node
+        agent_choices = []
+        if show_agent:
+            agent_choices = load_agents_from_db()
+        
         return (
             new_state,
             gr.update(value=f"*Editing: {node['data']['label']}*"),
             gr.update(visible=True),
-            gr.update(visible=show_agent),
+            gr.update(visible=show_agent, choices=agent_choices if show_agent else []),
             gr.update(visible=show_condition),
             gr.update(visible=show_loop),
             gr.update(visible=show_rag),
@@ -409,7 +486,6 @@ def create_workflows_tab():
             node["data"]["label"],
             # Agent props
             params.get("agent_id", "") if show_agent else "",
-            params.get("prompt", "") if show_agent else "",
             # Condition props
             params.get("condition", "") if show_condition else "",
             params.get("operator", "equals") if show_condition else "equals",
@@ -432,7 +508,6 @@ def create_workflows_tab():
         node_label_val: str,
         # Agent props
         agent_id_val: Optional[str],
-        agent_prompt_val: str,
         # Condition props
         condition_expr_val: str,
         condition_op_val: str,
@@ -468,7 +543,6 @@ def create_workflows_tab():
         # Update type-specific params
         if node_type == "agent":
             node["params"]["agent_id"] = agent_id_val
-            node["params"]["prompt"] = agent_prompt_val
         elif node_type == "condition":
             node["params"]["condition"] = condition_expr_val
             node["params"]["operator"] = condition_op_val
@@ -698,7 +772,6 @@ def create_workflows_tab():
             node_type_display,
             node_label,
             agent_id_select,
-            agent_prompt,
             condition_expr,
             condition_operator,
             loop_max_iterations,
@@ -749,6 +822,20 @@ def create_workflows_tab():
         outputs=[workflow_status]
     )
     
+    # Agent selection handler
+    agent_id_select.change(
+        get_agent_details,
+        inputs=[agent_id_select],
+        outputs=[
+            agent_info_display,
+            agent_details,
+            agent_provider_display,
+            agent_model_display,
+            agent_system_prompt_display,
+            agent_description_display
+        ]
+    )
+    
     # Update node properties handler
     update_node_btn.click(
         update_node_properties,
@@ -756,7 +843,6 @@ def create_workflows_tab():
             canvas_state,
             node_label,
             agent_id_select,
-            agent_prompt,
             condition_expr,
             condition_operator,
             loop_max_iterations,

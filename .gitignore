@@ -58,14 +58,12 @@ htmlcov/
 .tox/
 
 # Alembic
-alembic/versions/*.py
 !alembic/versions/.gitkeep
 
 # Gradio
 gradio_cached_examples/
 
 # Models and data
-models/
 data/
 *.pt
 *.pth

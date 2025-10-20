@@ -74,6 +74,7 @@ class VectorStore:
         query: str,
         top_k: int = 5,
         threshold: float = 0.0,
+        knowledge_base_ids: Optional[List[str]] = None,
     ) -> List[Dict[str, Any]]:
         """Search for similar chunks using vector similarity with HNSW index.
 
@@ -81,6 +82,7 @@ class VectorStore:
             query: Search query
             top_k: Number of results to return
             threshold: Minimum similarity threshold
+            knowledge_base_ids: Optional list of knowledge base IDs to filter by
 
         Returns:
             List of matching chunks with metadata and scores
@@ -92,9 +94,24 @@ class VectorStore:
         # Generate query embedding
         query_embedding = self.embedding_service.embed_text(query)
 
+        # Build WHERE clause with optional knowledge base filter
+        where_clauses = ["(dc.embedding <=> :query_embedding::vector) < :threshold"]
+        params = {
+            "query_embedding": str(query_embedding),
+            "threshold": 1 - threshold,  # Convert similarity to distance
+            "top_k": top_k,
+        }
+        
+        if knowledge_base_ids:
+            # Convert string IDs to UUID format for SQL
+            where_clauses.append("dc.document_id = ANY(:knowledge_base_ids)")
+            params["knowledge_base_ids"] = knowledge_base_ids
+        
+        where_clause = " AND ".join(where_clauses)
+
         # Perform similarity search using pgvector
         # Using cosine distance: <=>
-        sql = text("""
+        sql = text(f"""
             SELECT 
                 dc.id,
                 dc.document_id,
@@ -107,19 +124,12 @@ class VectorStore:
                 1 - (dc.embedding <=> :query_embedding::vector) as similarity
             FROM document_chunks dc
             JOIN knowledge k ON dc.document_id = k.id
-            WHERE (dc.embedding <=> :query_embedding::vector) < :threshold
+            WHERE {where_clause}
             ORDER BY distance ASC
             LIMIT :top_k
         """)
 
-        result = self.db.execute(
-            sql,
-            {
-                "query_embedding": str(query_embedding),
-                "threshold": 1 - threshold,  # Convert similarity to distance
-                "top_k": top_k,
-            }
-        )
+        result = self.db.execute(sql, params)
 
         # Format results
         results = []

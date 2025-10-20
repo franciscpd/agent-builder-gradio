@@ -33,6 +33,10 @@ class AgentNode(BaseNode):
         # Get input from state
         user_message = state.get(input_key, "")
 
+        # Add agent_id to state so RAG nodes can access it
+        if agent_id:
+            state["agent_id"] = agent_id
+
         # Execute agent (would need agent executor here)
         # For now, placeholder
         result = f"Agent {agent_id} processed: {user_message}"
@@ -78,15 +82,59 @@ class RAGNode(BaseNode):
 
     async def execute(self, state: Dict[str, Any], **params: Any) -> Dict[str, Any]:
         """Execute RAG node."""
-        query_key = params.get("query_key", "query")
+        from app.core.database import SessionLocal
+        from app.services.rag.vector_store import VectorStore
+        from app.services.rag.embedding import EmbeddingService
+        from app.models.agent import Agent
+        
+        query = params.get("query", "") or state.get("input", "")
+        top_k = params.get("top_k", 5)
         output_key = params.get("output_key", "context")
 
-        query = state.get(query_key, "")
+        if not query:
+            state[output_key] = ""
+            return state
 
-        # Placeholder for RAG search
-        context = f"Retrieved context for: {query}"
-
-        state[output_key] = context
+        try:
+            with SessionLocal() as db:
+                # Get agent's knowledge bases if agent_id is in state
+                knowledge_base_ids = None
+                agent_id = state.get("agent_id")
+                
+                if agent_id:
+                    agent = db.query(Agent).filter(Agent.id == agent_id).first()
+                    if agent and agent.knowledge_bases:
+                        knowledge_base_ids = [str(kb.id) for kb in agent.knowledge_bases]
+                
+                # Perform RAG search
+                embedding_service = EmbeddingService()
+                vector_store = VectorStore(db, embedding_service)
+                
+                results = vector_store.search(
+                    query=query,
+                    top_k=top_k,
+                    threshold=0.0,
+                    knowledge_base_ids=knowledge_base_ids
+                )
+                
+                # Format context from results
+                if results:
+                    context_parts = []
+                    for i, result in enumerate(results, 1):
+                        context_parts.append(
+                            f"[{i}] {result['document_title']}\n{result['content']}\n"
+                        )
+                    context = "\n".join(context_parts)
+                else:
+                    context = "No relevant information found."
+                
+                state[output_key] = context
+                state["rag_results"] = results
+                
+        except Exception as e:
+            state[output_key] = f"Error performing RAG search: {str(e)}"
+            state["rag_results"] = []
+        
         return state
 
 
